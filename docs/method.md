@@ -205,6 +205,23 @@ step onwards. Measured on the test fixture, the contrastive term sits within
 the entailment residual ends at 0.97 without and 127 with.
 `tests/test_objective_trains.py` pins all three properties.
 
+**Restoring these terms is necessary but not sufficient.** A 3000-step run on
+two H100s over real GRIT shards (`ops` gate, 2026-09-14) still fails: the
+contrastive temperature falls from its `1/0.07 = 14.2857` initialisation to
+8.19 instead of rising (the run that produced the paper reaches 45.5 by step
+6440), and `contrastive_global` stays within 0.01 of `ln(B)` on 58 of 61
+logged steps. The entailment residual no longer collapses, but note that most
+of it is the entropy constant itself: with ~190 part rows and near-uniform
+`softmax(u)`, `alpha * H ~ 10 * ln(190) ~ 52`, which matches the observed
+`calibration_*` values of 53-60. A small-batch assertion that "entailment
+stays large" therefore measures that constant, not the health of training.
+
+So at least one further difference remains between this objective and the one
+that produced the paper's numbers. Identifying it needs a numerical parity
+check of `compute_objective` against that implementation on identical inputs,
+relation by relation -- not further inference from training dynamics.
+**This repository cannot currently reproduce the paper.**
+
 ### Config key -> paper symbol
 
 | config key | symbol / role | value |
