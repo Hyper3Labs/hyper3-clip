@@ -57,7 +57,7 @@ filterwarnings = [
   "ignore::DeprecationWarning",
 ]
 markers = [
-  "slow: builds the full ViT-B/16 + CLIP-B/32 paper model",
+  "slow: builds the full ViT-B/16 + CLIP-B/32 paper model, or runs an overfit loop",
 ]
 
 [tool.ruff]

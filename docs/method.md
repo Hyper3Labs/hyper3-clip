@@ -152,10 +152,12 @@ L_ent = E(I <= T) + E(I^box <= T^box) + E(I <= I^box) + E(T <= T^box) + C_img + 
 For every **non-root** query `q` (`parent >= 0`) with `w(q) > 0`:
 
 ```
-L_query = ( 1 / N ) * sum_q w(q) * [ E(I^q <= T^q) + E(I <= I^q) + E(T^pi(q) <= T^q) ] + C_vis + C_txt
+L_query = 0.5 * ( sum_q w(q) * [ E(I^q <= T^q) + E(I <= I^q) + E(T^pi(q) <= T^q) ] / sum_q w(q) ) + C_vis + C_txt
 ```
 
-with `N` the number of contributing queries (`["query_count"]`).
+Each query relation is damped by `0.5` and reduced by the **weight mass**
+`sum_q w(q)`, not by the raw count of contributing queries, so a batch of
+mostly low-reliability phrases does not contribute as much as one of sentences.
 
 | relation | aperture scale | switch | code key |
 |---|---|---|---|
@@ -173,8 +175,11 @@ caption root 0.0 (roots never contribute), sentence 1.0, box 0.75, phrase 0.5.
 the origin is generic, hence uncertain). For residual `r` and general node `b`,
 
 ```
-C = mean_q alpha * ( 0.5 * stopgrad(r) / exp(u(b)) + 0.5 * u(b) )
+C = mean_q alpha * ( 0.5 * stopgrad(r) / exp(u(b)) + 0.5 * u(b) + H )
+H = - sum_q softmax(u)_q * log softmax(u)_q      (over the relation's rows)
 ```
+
+and the calibrated residual itself enters at half weight, `0.5 * r`.
 
 (`entailment.calibration_rows`, `alpha = calibration_alpha = 10`,
 `stop_grad_calibration = True`) — a Gaussian negative log-likelihood training
@@ -185,10 +190,20 @@ paper.
 The paper does not say which node's radius defines the uncertainty, nor which
 relations are calibrated; both follow the inherited UNCHA objective: the
 **general** node's radius, on the within-modality relations only (`I <= I^box`,
-`T <= T^box`, `I <= I^q`, `T^pi(q) <= T^q`). Unlike that objective, the
-batch-level entropy constant `-sum softmax(u) log softmax(u)` is **not** added
-to every row: it has no counterpart in the paper and makes the loss depend on
-batch composition.
+`T <= T^box`, `I <= I^q`, `T^pi(q) <= T^q`).
+
+**The entropy term `H` is load-bearing, not cosmetic.** It regularises the
+*spread* of embedding radii within a batch. An earlier version of this release
+dropped it, on the reasoning that it has no counterpart in the paper's equations
+and makes the loss depend on batch composition. That version cannot train: the
+radii run away, the cone half-apertures `Theta = asin(2 r_min / (||x|| sqrt(k)))`
+shrink toward zero, every relation is satisfiable by making image and text
+nodes near-collinear, and the contrastive term is left pinned at `ln(B)` — the
+value cross-entropy takes when every logit in a row is equal — from the first
+step onwards. Measured on the test fixture, the contrastive term sits within
+0.01 of `ln(B)` on 191 of 199 steps without `H` and on 6 of 199 with it, while
+the entailment residual ends at 0.97 without and 127 with.
+`tests/test_objective_trains.py` pins all three properties.
 
 ### Config key -> paper symbol
 

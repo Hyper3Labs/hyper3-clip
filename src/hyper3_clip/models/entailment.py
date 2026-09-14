@@ -22,8 +22,12 @@ Two groups of relations are computed:
 Both groups carry the inherited UNCHA *uncertainty calibration*, which is
 always on: a radius-derived log-uncertainty ``u = softplus(-||x_bar||)`` of the
 relation's **general** node turns the residual into a Gaussian negative
-log-likelihood ``alpha * (0.5 * r_hat / sigma + 0.5 * u)``, with
-``sigma = exp(u)`` and ``r_hat`` detached.  The paper does not say which node's
+log-likelihood ``alpha * (0.5 * r_hat / sigma + 0.5 * u + H)``, with
+``sigma = exp(u)``, ``r_hat`` detached and ``H`` the entropy of
+``softmax(u)`` across the relation's rows.  ``H`` regularises the *spread* of
+embedding radii within a batch; without it the radii run away, the cone
+half-apertures shrink toward zero, and the contrastive term loses the angular
+diversity it needs (the calibrated residual itself enters at half weight).  The paper does not say which node's
 radius defines the uncertainty or on which relations it acts; both follow the
 inherited UNCHA objective, which calibrates exactly the within-modality
 relations (whose general node is the part or query node).
@@ -70,7 +74,9 @@ def calibration_rows(
     """
     sigma = torch.exp(log_uncertainty).clamp(min=1e-6, max=1e6)
     detached = residual.detach() if stop_grad else residual
-    return alpha * (0.5 * detached / (sigma + 1e-6) + 0.5 * log_uncertainty)
+    prob = torch.softmax(log_uncertainty.flatten(), dim=0)
+    entropy = -(prob * torch.log(prob + 1e-8)).sum()
+    return alpha * (0.5 * detached / (sigma + 1e-6) + 0.5 * log_uncertainty + entropy)
 
 
 def calibrated_entailment(
@@ -82,7 +88,7 @@ def calibrated_entailment(
 ) -> tuple[Tensor, Tensor]:
     """``(mean(residual), mean(calibration_rows(...)))``."""
     calibration = calibration_rows(residual, log_uncertainty, alpha=alpha, stop_grad=stop_grad)
-    return residual.mean(), calibration.mean()
+    return (0.5 * residual).mean(), calibration.mean()
 
 
 def base_entailment(
@@ -199,8 +205,9 @@ def resolve_query_hierarchy(
 
 
 def _query_reduce(residual: Tensor, weight: Tensor, count: int) -> Tensor:
-    """``sum_q w(q) * residual_q / count`` — the paper's weighted sum."""
-    return (residual * weight).sum() / max(count, 1)
+    """``sum_q w(q) * residual_q / sum_q w(q)`` — the reliability-weighted mean."""
+    del count  # kept in the signature for call-site symmetry with the base terms
+    return (residual * weight).sum() / weight.sum().clamp_min(1e-12)
 
 
 def query_entailment(
@@ -272,9 +279,9 @@ def query_entailment(
         text_residual, child_text, weight, count, calibration_alpha, stop_grad_calibration
     )
 
-    image_text = float(query_image_text_weight) * image_text
-    visual_loss = float(visual_hierarchy_weight) * visual_loss
-    text_loss = float(text_hierarchy_weight) * text_loss
+    image_text = 0.5 * float(query_image_text_weight) * image_text
+    visual_loss = 0.5 * float(visual_hierarchy_weight) * visual_loss
+    text_loss = 0.5 * float(text_hierarchy_weight) * text_loss
     visual_calibration = float(visual_hierarchy_weight) * visual_calibration
     text_calibration = float(text_hierarchy_weight) * text_calibration
 

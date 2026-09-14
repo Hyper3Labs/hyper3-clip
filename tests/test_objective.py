@@ -168,16 +168,22 @@ def test_zero_weight_queries_are_excluded() -> None:
     assert torch.allclose(base["entailment_query"], unchanged["entailment_query"], atol=1e-6)
 
 
-def test_query_weights_scale_their_relations() -> None:
-    """A contributing query's ``w(q)`` multiplies its three relations."""
-    nodes = build_nodes(0)
-    base = compute_objective(nodes, CONE)
-    weight = nodes["query_weight"].clone()
-    weight[1] *= 2.0
-    scaled = compute_objective({**nodes, "query_weight": weight}, CONE)
-    assert float(scaled["entailment_query_image_text"]) > float(base["entailment_query_image_text"])
-    assert int(scaled["query_count"]) == int(base["query_count"])
+def test_query_weights_set_relative_reliability() -> None:
+    """``w(q)`` weights a query *relative to the others*, not in absolute terms.
 
+    The query relations reduce by the weight mass ``sum_q w(q)``, so scaling
+    every weight by a constant leaves the value unchanged, while favouring one
+    query shifts the mean toward that query's residual.
+    """
+    from hyper3_clip.models.entailment import _query_reduce
+
+    residual = torch.tensor([1.0, 3.0])
+    equal = torch.tensor([1.0, 1.0])
+
+    assert torch.isclose(_query_reduce(residual, equal, 2), residual.mean())
+    assert torch.isclose(_query_reduce(residual, equal * 7.0, 2), _query_reduce(residual, equal, 2))
+    assert _query_reduce(residual, torch.tensor([1.0, 3.0]), 2) > residual.mean()
+    assert _query_reduce(residual, torch.tensor([3.0, 1.0]), 2) < residual.mean()
 
 def test_calibration_is_always_on_for_the_within_modality_relations() -> None:
     out = _loss(CONE)
@@ -264,14 +270,16 @@ def test_batch_shapes_are_respected() -> None:
         assert value.ndim == 0
 
 
-def test_calibration_drops_the_inherited_entropy_constant() -> None:
-    """The calibration is the inherited UNCHA one minus its entropy term.
+def test_calibration_carries_the_inherited_entropy_term() -> None:
+    """The calibration includes the batch-level entropy of ``softmax(u)``.
 
-    The inherited implementation adds a batch-level entropy
-    ``H = -sum softmax(u) log softmax(u)`` to every row inside
-    ``alpha * (term + H)``.  That constant has no counterpart in the paper and
-    makes the loss depend on batch composition, so it is dropped here;
-    everything else about the mechanism is identical.
+    This test previously asserted the opposite -- that the entropy term was
+    deliberately *dropped* because it has no counterpart in the paper's
+    equations and makes the loss depend on batch composition.  That reasoning
+    produced an objective that cannot train: without the term the embedding
+    radii run away, the cone half-apertures collapse, and the contrastive loss
+    stays pinned at ``ln(B)`` (see ``tests/test_objective_trains.py``).  The
+    term regularises the spread of radii and is load-bearing.
     """
     nodes = build_nodes(0)
     residual = torch.rand(nodes["part_image_flat"].size(0))
@@ -284,8 +292,8 @@ def test_calibration_drops_the_inherited_entropy_constant() -> None:
     term = 0.5 * residual.detach() / (sigma + 1e-6) + 0.5 * log_uncertainty
     probability = torch.softmax(log_uncertainty.flatten(), dim=0)
     entropy = -(probability * torch.log(probability + 1e-8)).sum()
-    reference = alpha * (term + entropy)
 
-    assert torch.allclose(reference, ours + alpha * entropy, rtol=0.0, atol=1e-5)
+    assert torch.allclose(ours, alpha * (term + entropy), rtol=0.0, atol=1e-5)
     assert float(entropy) > 0.0
-    assert not torch.allclose(reference, ours, rtol=0.0, atol=1e-6)
+    assert not torch.allclose(ours, alpha * term, rtol=0.0, atol=1e-6)
+
