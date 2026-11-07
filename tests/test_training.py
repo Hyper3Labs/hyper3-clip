@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import yaml
 from conftest import requires_tokenizer
 from hyper3_clip.models import Hyper3CLIP, Hyper3CLIPConfig
 from hyper3_clip.training import RunConfig, load_run_config
+from hyper3_clip.training import trainer as trainer_module
 from hyper3_clip.training.config import DEFAULT_NO_DECAY_PARAMS, apply_overrides
 from hyper3_clip.training.optim import CosineWithWarmup, build_optimizer, split_parameter_groups
 from hyper3_clip.training.trainer import Trainer, build_dataloader
@@ -173,3 +175,29 @@ def test_resume_beyond_total_steps_is_rejected(
 
     with pytest.raises(ValueError, match="is not below training.total_steps"):
         run_training(config)
+
+
+@requires_tokenizer
+def test_run_training_logs_optimizer_steps_to_wandb(
+    tmp_path: Path, tiny_model_config: Hyper3CLIPConfig, grit_shard: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _tiny_run_config(tiny_model_config, grit_shard, tmp_path / "run", total_steps=2)
+    recorded: list[tuple[int, dict[str, float]]] = []
+
+    class Run:
+        def log(self, metrics: dict[str, float], *, step: int, commit: bool = False) -> None:
+            assert commit
+            recorded.append((step, metrics))
+
+    @contextmanager
+    def experiment_run(**kwargs):
+        yield Run()
+
+    monkeypatch.setattr(trainer_module, "experiment_run", experiment_run, raising=False)
+
+    assert trainer_module.run_training(config) == 2
+
+    rows = [json.loads(line) for line in (tmp_path / "run" / "train_log.jsonl").read_text().splitlines()]
+    assert [step for step, _ in recorded] == [1, 2]
+    assert [metrics["train/loss"] for _, metrics in recorded] == [row["loss"] for row in rows]
+    assert (tmp_path / "run" / "checkpoint_final.pt").is_file()

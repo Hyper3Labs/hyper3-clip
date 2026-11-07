@@ -30,7 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -90,19 +90,31 @@ class EvalRunner:
         self.force = force
 
     # -- entry point ------------------------------------------------------
-    def run(self, model_spec: ModelSpec, model: Hyper3CLIP | None = None) -> list[Path]:
-        """Evaluate every task and return the paths of the records written or reused."""
+    def run(
+        self,
+        model_spec: ModelSpec,
+        model: Hyper3CLIP | None = None,
+        *,
+        on_record: Callable[[Path], None] | None = None,
+    ) -> list[Path]:
+        """Return written or cached record paths, calling ``on_record`` as each becomes available."""
         self.output_dir.mkdir(parents=True, exist_ok=True)
         if model is None:
             model = Hyper3CLIP.from_pretrained(model_spec.checkpoint, map_location=self.device, strict=True)
         model.eval()
         tokenizer = _tokenizer_for(model)
         written: list[Path] = []
-        handled = self._run_fused_imagenet(model_spec, model, tokenizer, written)
+
+        def record(path: Path) -> None:
+            written.append(path)
+            if on_record is not None:
+                on_record(path)
+
+        handled = self._run_fused_imagenet(model_spec, model, tokenizer, record)
         for task in self.suite.tasks:
             if task.id in handled:
                 continue
-            written.append(self._run_task(model_spec, model, tokenizer, task))
+            record(self._run_task(model_spec, model, tokenizer, task))
         return written
 
     # -- one task ---------------------------------------------------------
@@ -245,7 +257,7 @@ class EvalRunner:
         model_spec: ModelSpec,
         model: Hyper3CLIP,
         tokenizer: Any,
-        written: list[Path],
+        record: Callable[[Path], None],
     ) -> set[str]:
         from hyper3_clip.evaluation import imagenet
 
@@ -269,7 +281,8 @@ class EvalRunner:
         if zero_cached and hierarchy_cached:
             print(f"cache_hit: {model_spec.id}.{zero_task.id}")
             print(f"cache_hit: {model_spec.id}.{hierarchy_task.id}")
-            written.extend([zero_path, hierarchy_path])
+            record(zero_path)
+            record(hierarchy_path)
             return {zero_task.id, hierarchy_task.id}
 
         shared = self._shared_kwargs(model, zero_options)
@@ -291,8 +304,9 @@ class EvalRunner:
             )
         elapsed = time.monotonic() - started
         self._write(zero_path, model_spec, zero_task, zero_metrics, elapsed, zero_key)
+        record(zero_path)
         self._write(hierarchy_path, model_spec, hierarchy_task, hierarchy_metrics, elapsed, hierarchy_key)
-        written.extend([zero_path, hierarchy_path])
+        record(hierarchy_path)
         print(f"completed: {model_spec.id}.imagenet_fused elapsed_seconds={elapsed:.1f}")
         return {zero_task.id, hierarchy_task.id}
 

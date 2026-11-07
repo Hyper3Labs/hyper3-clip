@@ -29,12 +29,16 @@ dependencies = [
   "torchvision",
   "pillow",
   "webdataset",
+  "python-dotenv>=1.0",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
   "ruff>=0.4",
+]
+wandb = [
+  "wandb>=0.31.0",
 ]
 
 [project.urls]

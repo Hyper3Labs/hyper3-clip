@@ -23,6 +23,10 @@ cp configs/eval/local_paths.example.yaml configs/eval/local_paths.yaml   # git-i
 $EDITOR configs/eval/local_paths.yaml                                    # fill in dataset roots
 ```
 
+For W&B tracking, install the `wandb` extra and configure the shared
+[experiment environment](training.md#wb-tracking). Each invocation logs
+numeric results from completed and cached tasks under `eval/<task-id>/`.
+
 A suite YAML never contains a dataset path: it writes `${HYPER3_...}`
 placeholders that are resolved from the `--paths` file, layered over the
 process environment. A name the suite uses and the paths file does not define

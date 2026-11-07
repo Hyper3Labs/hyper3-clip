@@ -17,6 +17,7 @@ smoke test uses.  Summarize a finished directory with
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from hyper3_clip.evaluation.config import filter_tasks, load_suite, load_variables  # noqa: E402
 from hyper3_clip.evaluation.runner import EvalRunner, ModelSpec  # noqa: E402
+from hyper3_clip.wandb_tracking import experiment_run  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -43,6 +45,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _task_metrics(path: Path) -> dict[str, int | float]:
+    record = json.loads(path.read_text(encoding="utf-8"))
+    prefix = f"eval/{record['task']['id']}"
+    metrics = {
+        f"{prefix}/{key}": value
+        for key, value in record["results"].items()
+        if isinstance(value, int | float) and not isinstance(value, bool)
+    }
+    metrics[f"{prefix}/elapsed_seconds"] = record["elapsed_seconds"]
+    return metrics
+
+
 def main() -> int:
     args = parse_args()
     suite = filter_tasks(load_suite(args.suite, load_variables(args.paths)), args.tasks)
@@ -56,7 +70,28 @@ def main() -> int:
         force=args.force,
     )
     model_id = args.model_id or Path(str(args.checkpoint)).name or str(args.checkpoint)
-    written = runner.run(ModelSpec(id=model_id, checkpoint=str(args.checkpoint), group=args.model_group))
+    model = ModelSpec(id=model_id, checkpoint=str(args.checkpoint), group=args.model_group)
+    with experiment_run(
+        job_type="evaluation",
+        name=f"{model.id}-{suite.name}",
+        output_dir=args.output_dir,
+        group=model.group,
+        config={
+            "model_id": model.id,
+            "checkpoint": model.checkpoint,
+            "suite": suite.name,
+            "tasks": [task.id for task in suite.tasks],
+            "device": str(runner.device),
+            "precision": runner.precision,
+            "batch_size": args.batch_size,
+            "max_items": args.max_items,
+            "force": args.force,
+        },
+    ) as run:
+        if run is None:
+            written = runner.run(model)
+        else:
+            written = runner.run(model, on_record=lambda path: run.log(_task_metrics(path)))
     for path in written:
         print(path)
     return 0

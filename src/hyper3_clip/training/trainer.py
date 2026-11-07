@@ -9,7 +9,7 @@ towers actually run in half precision.
 
 Logging goes to stdout and to ``train_log.jsonl`` under ``output_dir``, at step
 1 and every ``log_interval`` steps thereafter; every scalar the objective
-returns is appended to the row.
+returns is appended to the row. Configured runs also log those scalars to W&B.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,7 @@ from hyper3_clip.training.distributed import (
     wrap_ddp,
 )
 from hyper3_clip.training.optim import CosineWithWarmup, build_optimizer, parameter_counts
+from hyper3_clip.wandb_tracking import experiment_run
 
 __all__ = ["JsonlLogger", "Trainer", "build_dataloader", "run_training"]
 
@@ -106,7 +108,7 @@ def build_dataloader(config: RunConfig, tokenizer: Any) -> DataLoader:
 class Trainer:
     """Owns the model, optimizer, schedule and the step loop for one run."""
 
-    def __init__(self, config: RunConfig, *, device: torch.device | None = None) -> None:
+    def __init__(self, config: RunConfig, *, device: torch.device | None = None, wandb_run: Any = None) -> None:
         self.config = config
         self.device = resolve_device() if device is None else device
         set_seed(config.seed + get_rank())
@@ -132,6 +134,7 @@ class Trainer:
         self.scaler = torch.amp.GradScaler(self.device.type, enabled=bool(config.training.amp))
         self.output_dir = Path(config.output_dir)
         self.logger = JsonlLogger(self.output_dir / "train_log.jsonl")
+        self._wandb_run = wandb_run
         self.step = 0
 
     # -- lifecycle --------------------------------------------------------
@@ -260,6 +263,9 @@ class Trainer:
         if is_main_process():
             self.logger.write(row)
             print(" ".join(f"{key}={value}" for key, value in row.items()), flush=True)
+            if self._wandb_run is not None:
+                metrics = {f"train/{key}": value for key, value in row.items() if isinstance(value, (int, float))}
+                self._wandb_run.log(metrics, step=self.step, commit=True)
 
 
 def _scalar(value: Tensor) -> float | int:
@@ -274,29 +280,39 @@ def _scalar(value: Tensor) -> float | int:
 def run_training(config: RunConfig) -> int:
     """Run one training job end to end: init, resume, fit, final checkpoint."""
     init_distributed()
-    output_dir = Path(config.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    if is_main_process():
-        (output_dir / "config.yaml").write_text(
-            yaml.safe_dump(config.to_dict(), sort_keys=False), encoding="utf-8"
-        )
+    try:
+        output_dir = Path(config.output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        tracking = nullcontext()
+        if is_main_process():
+            resolved_config = config.to_dict()
+            (output_dir / "config.yaml").write_text(yaml.safe_dump(resolved_config, sort_keys=False), encoding="utf-8")
+            tracking = experiment_run(
+                job_type="train",
+                name=f"{config.project.experiment}-seed{config.seed}",
+                group=config.project.experiment,
+                output_dir=output_dir,
+                config=resolved_config,
+            )
 
-    trainer = Trainer(config)
-    counts = parameter_counts(trainer.raw_model)
-    log_main(
-        f"parameter_counts total={counts['total']} trainable={counts['trainable']} frozen={counts['frozen']}"
-    )
-    start_step = trainer.resume()
-    if start_step >= config.training.total_steps:
-        raise ValueError(
-            f"Resume start step {start_step} is not below training.total_steps={config.training.total_steps}; "
-            "for a warm start set training.resume_model_only=true and training.resume_reset_step=true"
-        )
+        with tracking as wandb_run:
+            trainer = Trainer(config, wandb_run=wandb_run)
+            counts = parameter_counts(trainer.raw_model)
+            log_main(
+                f"parameter_counts total={counts['total']} trainable={counts['trainable']} frozen={counts['frozen']}"
+            )
+            start_step = trainer.resume()
+            if start_step >= config.training.total_steps:
+                raise ValueError(
+                    f"Resume start step {start_step} is not below training.total_steps={config.training.total_steps}; "
+                    "for a warm start set training.resume_model_only=true and training.resume_reset_step=true"
+                )
 
-    dataloader = build_dataloader(config, trainer.raw_model.tokenizer)
-    final_step = trainer.fit(dataloader)
-    barrier()
-    trainer.save("checkpoint_final.pt")
-    barrier()
-    destroy_distributed()
-    return final_step
+            dataloader = build_dataloader(config, trainer.raw_model.tokenizer)
+            final_step = trainer.fit(dataloader)
+            barrier()
+            trainer.save("checkpoint_final.pt")
+            barrier()
+            return final_step
+    finally:
+        destroy_distributed()

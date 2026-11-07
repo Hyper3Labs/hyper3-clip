@@ -14,6 +14,25 @@ may be repeated. The resolved config is written to `<output_dir>/config.yaml`
 before the first step. Without torchrun's `RANK` / `WORLD_SIZE` everything
 degrades to a single process, which is how the tests run.
 
+## W&B tracking
+
+Install the tracking dependencies with `uv sync --extra wandb` or
+`python -m pip install -e '.[wandb]'`. Training and evaluation pick up the
+existing `.env` in this checkout or its parent directory. On a separate machine,
+set `HYPER3CLIP_WANDB_ENV_FILE` to the absolute path of the credential file.
+Configure `WANDB_API_KEY`, `WANDB_BASE_URL=https://api.forge.coreweave.com`,
+`WANDB_ENTITY=hyperview`, and `WANDB_PROJECT=hyper3clip-paper2` in that file.
+Jobs without a key in `.env` can receive these variables from their environment.
+
+Rank zero creates one W&B run per training invocation and logs the resolved
+config and `train/` metrics at the existing logging interval. The run name
+includes the experiment and seed. Evaluation creates one run per invocation
+and logs task metrics under `eval/<task-id>/`. Local JSONL, checkpoint, and
+evaluation JSON outputs are also written.
+
+Set `WANDB_MODE=offline` to record a local W&B run under `<output_dir>/wandb`,
+or `WANDB_MODE=disabled` to use local experiment outputs only.
+
 ## The recipe
 
 | | value |
